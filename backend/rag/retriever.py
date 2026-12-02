@@ -22,6 +22,7 @@ import logging
 from typing import Any
 
 from qdrant_client.http.models import (
+    NamedSparseVector,
     FieldCondition,
     Filter,
     MatchValue,
@@ -65,7 +66,8 @@ def _generate_sparse_query(question: str) -> dict[str, Any]:
         return {"indices": [0], "values": [0.1]}
 
     try:
-        results = list(model.embed([question]))
+        # BM25 queries use query_embed (one weight per query term)
+        results = list(model.query_embed(question))
         if results and len(results) > 0:
             sparse_emb = results[0]
             return {
@@ -158,7 +160,7 @@ def hybrid_search(
 
         sparse_response = qdrant_client.search(
             collection_name=collection_name,
-            query_vector=("sparse", sparse_vector),
+            query_vector=NamedSparseVector(name="sparse", vector=sparse_vector),
             query_filter=search_filter,
             limit=top_k,
             with_payload=True,

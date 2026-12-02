@@ -6,17 +6,18 @@ in sequence and integrates with the centralized LLM Registry for token
 usage logging (billing).
 
 Flow:
-1. HyDE: question → GPT-3.5 hypothetical answer → dense embedding
+1. HyDE: question → gpt-4o-mini hypothetical answer → dense embedding
 2. Hybrid Search: dense + sparse Qdrant search → 2 ranked lists
 3. RRF Fusion: merge 2 lists → 1 unified ranked list (~40 candidates)
 4. Cross-Encoder Re-ranking: score all candidates → top 5
-5. Answer Generation: question + top 5 chunks → LLaMA answer
+5. Answer Generation: question + top 5 chunks → Llama 3.1 8B answer
 
 Token usage is logged via LLMRegistry for:
 - GPT-3.5 (HyDE) — usage_type="hyde"
 - LLaMA (answer generation) — usage_type="chat"
 """
 
+import asyncio
 import logging
 from typing import Any, Optional
 
@@ -62,7 +63,8 @@ async def run_rag_pipeline(
 
     # ── Step 1: HyDE ──────────────────────────────────────────────
     logger.info("RAG Step 1/5: HyDE — generating hypothetical answer + embedding")
-    hyde_embedding, hypothetical_text = generate_hyde_embedding(question)
+    # Blocking steps run in a worker thread so the API stays responsive.
+    hyde_embedding, hypothetical_text = await asyncio.to_thread(generate_hyde_embedding, question)
 
     # Log HyDE token usage (GPT-3.5) — approximate token counts
     # GPT-3.5 input: ~100 tokens (system prompt + question)
@@ -86,7 +88,8 @@ async def run_rag_pipeline(
 
     # ── Step 2: Hybrid Search ─────────────────────────────────────
     logger.info("RAG Step 2/5: Hybrid search — dense + sparse Qdrant query")
-    dense_results, sparse_results = hybrid_search(
+    dense_results, sparse_results = await asyncio.to_thread(
+        hybrid_search,
         hyde_embedding=hyde_embedding,
         question=question,
         tenant_id=tenant_id,
@@ -120,7 +123,8 @@ async def run_rag_pipeline(
 
     # ── Step 4: Cross-Encoder Re-ranking ──────────────────────────
     logger.info("RAG Step 4/5: Cross-encoder re-ranking")
-    top_chunks = rerank_chunks(
+    top_chunks = await asyncio.to_thread(
+        rerank_chunks,
         question=question,
         candidates=fused_candidates,
         top_k=5,
@@ -131,7 +135,8 @@ async def run_rag_pipeline(
 
     # ── Step 5: Answer Generation ─────────────────────────────────
     logger.info("RAG Step 5/5: Generating answer from top chunks")
-    answer, gen_tokens = generate_answer(
+    answer, gen_tokens = await asyncio.to_thread(
+        generate_answer,
         question=question,
         chunks=top_chunks,
     )
@@ -160,7 +165,8 @@ async def run_rag_pipeline(
     faithfulness_score = None
     try:
         context_texts = [c.get("text", "") for c in top_chunks]
-        faithfulness_score = compute_faithfulness(
+        faithfulness_score = await asyncio.to_thread(
+            compute_faithfulness,
             question=question,
             answer=answer,
             contexts=context_texts,

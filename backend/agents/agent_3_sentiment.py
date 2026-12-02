@@ -19,6 +19,9 @@ from backend.app.models.processing_job import ProcessingJob
 from backend.app.models.sentiment_result import SentimentResult
 
 logger = logging.getLogger(__name__)
+
+# (tokenizer, model) per model path, loaded on first use
+_FINBERT_CACHE: dict = {}
 settings = get_settings()
 
 
@@ -65,9 +68,13 @@ def _real_sentiment_analysis(chunks: list[str]) -> dict[str, Any]:
 
         logger.info("Loading fine-tuned FinBERT sentiment model...")
         model_path = "models/finbert-sentiment"
-        tokenizer = AutoTokenizer.from_pretrained(model_path)
-        model = AutoModelForSequenceClassification.from_pretrained(model_path)
-        model.eval()
+        # Load once per worker process and reuse for later documents
+        if model_path not in _FINBERT_CACHE:
+            tok = AutoTokenizer.from_pretrained(model_path)
+            mdl = AutoModelForSequenceClassification.from_pretrained(model_path)
+            mdl.eval()
+            _FINBERT_CACHE[model_path] = (tok, mdl)
+        tokenizer, model = _FINBERT_CACHE[model_path]
 
         label_map = {0: "positive", 1: "negative", 2: "neutral"}
         positive_count = 0

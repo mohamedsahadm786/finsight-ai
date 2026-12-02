@@ -6,8 +6,8 @@ breach detection, risk score) and generates the final human-readable
 credit risk report.
 
 Locally (USE_REAL_LLAMA=false): Returns a mock report instantly.
-On EC2 (USE_REAL_LLAMA=true): Makes one GPT-4 API call to generate
-a professional credit analyst report narrative.
+Server (USE_REAL_LLAMA=true): Makes one hosted LLM call (gpt-4o-mini by
+default, via OpenAI or OpenRouter) to write the credit analyst narrative.
 """
 
 import logging
@@ -68,7 +68,7 @@ def _mock_generate_report(
 
 
 # ---------------------------------------------------------------------------
-# Real GPT-4 report generation — used on EC2 only
+# Real LLM report generation — used on the server
 # ---------------------------------------------------------------------------
 def _real_generate_report(
     extracted_ratios: dict,
@@ -77,15 +77,14 @@ def _real_generate_report(
     risk_score: dict,
 ) -> dict[str, Any]:
     """
-    Uses OpenAI GPT-4 to generate a professional credit risk report.
-    Only runs on EC2 where USE_REAL_LLAMA=true and OPENAI_API_KEY is set.
+    Uses the "report" model (gpt-4o-mini by default) to generate a
+    professional credit risk report. Runs when USE_REAL_LLAMA=true and an
+    API key is set.
     """
     try:
-        from openai import OpenAI
+        from backend.app.services import llm_client
 
-        client = OpenAI(api_key=settings.OPENAI_API_KEY)
-
-        # Build structured context for GPT-4
+        # Build structured context for the report model
         context = {
             "financial_ratios": extracted_ratios,
             "sentiment_analysis": {
@@ -111,9 +110,9 @@ def _real_generate_report(
         import json
         context_json = json.dumps(context, indent=2, default=str)
 
-        response = client.chat.completions.create(
-            model="gpt-4",
-            messages=[
+        report_text, tokens_used = llm_client.chat(
+            "report",
+            [
                 {
                     "role": "system",
                     "content": (
@@ -121,8 +120,9 @@ def _real_generate_report(
                         "Write a professional credit risk advisory report based on the "
                         "automated analysis results provided. Be specific, cite exact "
                         "numbers, and provide actionable recommendations. "
-                        "Format: Start with an executive summary paragraph, then provide "
-                        "key findings as bullet points."
+                        "Format: Start with an executive summary paragraph (plain text, "
+                        "no heading), then provide key findings as bullet points that "
+                        "each start with '- '."
                     ),
                 },
                 {
@@ -134,9 +134,6 @@ def _real_generate_report(
             max_tokens=1500,
         )
 
-        report_text = response.choices[0].message.content
-        tokens_used = response.usage.total_tokens if response.usage else 0
-
         # Split into summary and key findings
         lines = report_text.strip().split("\n")
         summary_lines = []
@@ -147,9 +144,14 @@ def _real_generate_report(
             stripped = line.strip()
             if stripped.startswith("- ") or stripped.startswith("• ") or stripped.startswith("* "):
                 in_findings = True
-                findings.append(stripped.lstrip("-•* ").strip())
-            elif not in_findings:
-                summary_lines.append(stripped)
+                findings.append(stripped.lstrip("-•* ").replace("**", "").strip())
+            elif not in_findings and not stripped.startswith("#"):
+                # Skip bare headings like "**Executive Summary**" or "Executive Summary:"
+                plain = stripped.replace("**", "").strip()
+                is_heading = (stripped.startswith("**") and stripped.endswith("**") and len(plain) < 60) or (
+                    plain.endswith(":") and len(plain) < 40)
+                if plain and not is_heading:
+                    summary_lines.append(plain)
 
         summary_text = " ".join(summary_lines).strip()
         if not summary_text:
@@ -170,7 +172,7 @@ def _real_generate_report(
         }
 
     except Exception as e:
-        logger.error(f"GPT-4 report generation failed: {e}. Falling back to mock.")
+        logger.error(f"LLM report generation failed: {e}. Falling back to mock.")
         return _mock_generate_report(extracted_ratios, sentiment_result, breach_result, risk_score)
 
 
@@ -207,7 +209,8 @@ def agent_6_report_writer(state: dict[str, Any]) -> dict[str, Any]:
         logger.info(f"[Job {job_id}] Agent 6: Starting report generation...")
 
         # --- Choose real or mock ---
-        if settings.USE_REAL_LLAMA and settings.OPENAI_API_KEY:
+        from backend.app.services import llm_client
+        if settings.USE_REAL_LLAMA and llm_client.has_llm_key():
             result = _real_generate_report(
                 extracted_ratios, sentiment_result, breach_result, risk_score_data
             )

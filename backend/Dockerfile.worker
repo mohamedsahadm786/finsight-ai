@@ -2,7 +2,10 @@
 FROM python:3.11-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    HF_HOME=/opt/hf-cache \
+    FASTEMBED_CACHE_PATH=/opt/hf-cache/fastembed \
+    TOKENIZERS_PARALLELISM=false
 
 WORKDIR /app
 
@@ -12,8 +15,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Install CPU-only PyTorch FIRST (avoids 1.5GB+ NVIDIA GPU downloads)
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
+# Install CPU-only PyTorch FIRST (avoids 1.5GB+ NVIDIA GPU downloads).
+# Pinned so transformers / sentence-transformers stay compatible.
+RUN pip install --no-cache-dir torch==2.3.1 --index-url https://download.pytorch.org/whl/cpu
 
 # Copy and install Python dependencies
 COPY requirements.txt .
@@ -23,8 +27,9 @@ RUN pip install --no-cache-dir -r requirements.txt \
 # Copy backend source code
 COPY backend/ ./backend/
 
-# Copy model artifacts
-COPY models/ ./models/
+# Model artifacts (FinBERT, XGBoost) are mounted at runtime from ./models
+# (see docker-compose.yml), so the image stays small and rebuilds are fast.
+RUN mkdir -p /app/models /opt/hf-cache
 
 # Copy scripts
 COPY scripts/ ./scripts/

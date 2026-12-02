@@ -29,11 +29,11 @@ DEFAULT_CONFIGS = [
     {
         "model_name": "llama",
         "is_active": True,
-        "model_path": "models/llama-finance-adapter",
+        "model_path": "meta-llama/llama-3.1-8b-instruct",  # hosted via OpenRouter
         "max_tokens": 512,
         "temperature": 0.1,
-        "cost_per_1k_input_tokens": 0.0,   # Self-hosted — no cost
-        "cost_per_1k_output_tokens": 0.0,
+        "cost_per_1k_input_tokens": 0.00002,
+        "cost_per_1k_output_tokens": 0.00005,
     },
     {
         "model_name": "finbert_sentiment",
@@ -56,20 +56,20 @@ DEFAULT_CONFIGS = [
     {
         "model_name": "gpt4",
         "is_active": True,
-        "model_path": None,   # Hosted by OpenAI
-        "max_tokens": 1000,
+        "model_path": "gpt-4o-mini",   # report writer (key name kept for compatibility)
+        "max_tokens": 1500,
         "temperature": 0.3,
-        "cost_per_1k_input_tokens": 0.03,
-        "cost_per_1k_output_tokens": 0.06,
+        "cost_per_1k_input_tokens": 0.00015,
+        "cost_per_1k_output_tokens": 0.0006,
     },
     {
         "model_name": "gpt35",
         "is_active": True,
-        "model_path": None,
-        "max_tokens": 500,
+        "model_path": "gpt-4o-mini",   # HyDE (key name kept for compatibility)
+        "max_tokens": 150,
         "temperature": 0.7,
-        "cost_per_1k_input_tokens": 0.0005,
-        "cost_per_1k_output_tokens": 0.0015,
+        "cost_per_1k_input_tokens": 0.00015,
+        "cost_per_1k_output_tokens": 0.0006,
     },
 ]
 

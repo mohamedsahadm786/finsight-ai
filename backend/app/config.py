@@ -43,14 +43,43 @@ class Settings(BaseSettings):
     QDRANT_HOST: str = "localhost"
     QDRANT_PORT: int = 6333
 
-    # ── MinIO ────────────────────────────────────────────
+    # ── Object storage ───────────────────────────────────
+    # Local dev: MinIO (MINIO_* below).
+    # AWS: set S3_BUCKET and the app uses real Amazon S3 through the
+    # EC2 instance role (no access keys needed).
     MINIO_ENDPOINT: str = "localhost:9000"
     MINIO_ACCESS_KEY: str = "minioadmin"
     MINIO_SECRET_KEY: str = "minioadmin"
     MINIO_BUCKET: str = "finsight-documents"
+    S3_BUCKET: str = ""
+    S3_ENDPOINT_URL: str = ""   # optional override (tests only)
 
-    # ── OpenAI ───────────────────────────────────────────
+    # ── LLM APIs (OpenAI or OpenRouter) ──────────────────
+    # OPENAI_API_KEY may be an OpenAI key (sk-...) or an OpenRouter key
+    # (sk-or-...). OpenRouter keys switch the base URL automatically.
     OPENAI_API_KEY: str = ""
+    LLM_BASE_URL: str = ""
+    # Report writer (Agent 6). Empty = gpt-4o-mini.
+    LLM_REPORT_MODEL: str = ""
+    # HyDE + RAGAS judge. Empty = gpt-4o-mini.
+    LLM_FAST_MODEL: str = ""
+    # Ratio extraction (Agent 2) + chat answers. Empty = Llama 3.1 8B
+    # Instruct on OpenRouter (gpt-4o-mini on plain OpenAI).
+    LLM_LLAMA_MODEL: str = ""
+    # How the "LLaMA" steps run when USE_REAL_LLAMA=true:
+    #   api   = hosted Llama 3.1 8B through the LLM API (fits a CPU server)
+    #   local = original transformers + QLoRA adapter path (needs a GPU)
+    #   mock  = canned output
+    LLAMA_BACKEND: str = "api"
+    LLM_TIMEOUT_SECONDS: float = 60.0
+
+    # ── Embeddings ───────────────────────────────────────
+    # Must be the same model for indexing (Agent 1) and querying (HyDE).
+    EMBEDDING_MODEL: str = "philschmid/bge-base-financial-matryoshka"
+    RERANKER_MODEL: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
+    # ── RAG evaluation ───────────────────────────────────
+    RAGAS_ENABLED: bool = True
 
     # ── LangSmith ────────────────────────────────────────
     LANGCHAIN_TRACING_V2: bool = False
@@ -69,7 +98,7 @@ class Settings(BaseSettings):
     # ── AWS ───────────────────────────────────────────────
     AWS_ACCESS_KEY_ID: str = ""
     AWS_SECRET_ACCESS_KEY: str = ""
-    AWS_REGION: str = "me-south-1"
+    AWS_REGION: str = "eu-north-1"
 
     model_config = {
         "env_file": ".env",

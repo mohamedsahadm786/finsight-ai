@@ -1,0 +1,11 @@
+# Load the FinSight dashboards from /etc/grafana/dashboards on startup.
+apiVersion: 1
+
+providers:
+  - name: FinSight
+    folder: FinSight AI
+    type: file
+    disableDeletion: true
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/dashboards

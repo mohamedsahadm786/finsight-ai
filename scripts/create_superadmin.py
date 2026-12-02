@@ -1,11 +1,10 @@
 """
 One-time script to create the platform superadmin account.
 
-Run this ONCE after the database is set up:
-    python scripts/create_superadmin.py
+Run after the database is set up (re-running resets the password):
+    SUPERADMIN_EMAIL=you@example.com SUPERADMIN_PASSWORD='...' python scripts/create_superadmin.py
 
-On EC2, run it inside the container:
-    docker exec finsight-api python scripts/create_superadmin.py
+On the server, deploy/server_deploy.sh asks for these and runs it for you.
 """
 
 import asyncio
@@ -25,8 +24,18 @@ from backend.app.core.security import hash_password
 from backend.app.models.superadmin import SuperAdmin
 
 
-SUPERADMIN_EMAIL = "mohamedsahadm786@gmail.com"
-SUPERADMIN_PASSWORD = "Sahad@123"
+import os
+
+
+def _credentials() -> tuple[str, str]:
+    """Read the superadmin login from the environment (never hardcoded)."""
+    email = os.environ.get("SUPERADMIN_EMAIL", "").strip()
+    password = os.environ.get("SUPERADMIN_PASSWORD", "")
+    if not email or "@" not in email:
+        sys.exit("Set SUPERADMIN_EMAIL to a valid email address.")
+    if len(password) < 8:
+        sys.exit("Set SUPERADMIN_PASSWORD (at least 8 characters).")
+    return email, password
 
 
 async def create_superadmin():
@@ -36,32 +45,33 @@ async def create_superadmin():
     engine = create_async_engine(settings.DATABASE_URL, echo=False)
     async_session = async_sessionmaker(engine, expire_on_commit=False)
 
+    email, password = _credentials()
+
     async with async_session() as db:
         # Check if superadmin already exists
         result = await db.execute(
-            select(SuperAdmin).where(SuperAdmin.email == SUPERADMIN_EMAIL)
+            select(SuperAdmin).where(SuperAdmin.email == email)
         )
         existing = result.scalar_one_or_none()
 
         if existing:
-            print(f"✓ Superadmin already exists: {SUPERADMIN_EMAIL}")
+            # Re-running the script resets the password (handy if forgotten)
+            existing.password_hash = hash_password(password)
+            await db.commit()
+            print(f"✓ Superadmin already existed; password updated: {email}")
             await engine.dispose()
             return
 
         # Create superadmin
         sa = SuperAdmin(
             id=uuid4(),
-            email=SUPERADMIN_EMAIL,
-            password_hash=hash_password(SUPERADMIN_PASSWORD),
+            email=email,
+            password_hash=hash_password(password),
         )
         db.add(sa)
         await db.commit()
 
-        print("✓ Superadmin created successfully!")
-        print(f"  Email:    {SUPERADMIN_EMAIL}")
-        print(f"  Password: {SUPERADMIN_PASSWORD}")
-        print()
-        print("  ⚠️  Change this password immediately in production!")
+        print(f"✓ Superadmin created: {email}")
 
     await engine.dispose()
 

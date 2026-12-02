@@ -5,8 +5,9 @@ Reads all chunk texts from state and extracts 5 target financial ratios
 using the fine-tuned LLaMA model (map-reduce approach).
 
 Locally (USE_REAL_LLAMA=false): Returns hardcoded mock ratios instantly.
-On EC2 (USE_REAL_LLAMA=true): Loads LLaMA 3.1 8B + QLoRA adapter and
-performs real inference over chunk batches.
+Server (USE_REAL_LLAMA=true, LLAMA_BACKEND=api, the default): hosted
+Llama 3.1 8B Instruct through OpenRouter, map-reduce over chunk batches.
+GPU server (LLAMA_BACKEND=local): loads LLaMA 3.1 8B + the QLoRA adapter.
 
 Target ratios:
   1. DSCR (Debt Service Coverage Ratio)
@@ -19,7 +20,7 @@ Target ratios:
 import json
 import logging
 import time
-from typing import Any
+from typing import Any, Optional
 
 from backend.app.config import get_settings
 from backend.app.database.session import SyncSessionLocal
@@ -171,6 +172,182 @@ Document excerpt:
 
 
 # ---------------------------------------------------------------------------
+# Hosted Llama 3.1 8B extraction (LLAMA_BACKEND=api) — runs on a CPU server
+# ---------------------------------------------------------------------------
+RATIO_KEYS = ["dscr", "leverage_ratio", "interest_coverage", "current_ratio", "net_profit_margin"]
+
+EXTRACTION_SYSTEM_PROMPT = (
+    "You are a financial analyst. You extract financial ratios from document "
+    "excerpts and reply with a single JSON object and nothing else."
+)
+
+EXTRACTION_USER_TEMPLATE = """Extract the following ratios from this document excerpt.
+Return ONLY a JSON object with exactly these keys (use null if not found):
+- dscr (Debt Service Coverage Ratio)
+- leverage_ratio (Total Debt / EBITDA)
+- interest_coverage (EBIT / Interest Expense)
+- current_ratio (Current Assets / Current Liabilities)
+- net_profit_margin (Net Income / Revenue, as a decimal fraction, e.g. 0.08 for 8%)
+
+Rules:
+- Use plain numbers (1.34, not "1.34x").
+- If a ratio is not stated but both of its inputs are clearly given in the
+  excerpt for the same period, compute it.
+- Prefer the most recent period. Do not guess.
+
+Document excerpt:
+{excerpt}"""
+
+# Words that make a chunk likely to contain one of the five ratios.
+_RATIO_HINTS = (
+    "dscr", "debt service", "leverage", "ebitda", "interest coverage", "ebit",
+    "interest expense", "current ratio", "current assets", "current liabilities",
+    "net profit", "net income", "profit margin", "revenue", "covenant", "total debt",
+)
+
+API_BATCH_SIZE = 5
+API_MAX_BATCHES = 12
+API_EXCERPT_CHARS = 6000
+API_PARALLEL_CALLS = 4
+
+
+def _to_float(value: Any, key: str) -> Optional[float]:
+    """Parse numbers like 1.34, "1.34x", "8%", "(0.5)" into floats."""
+    if value is None or isinstance(value, bool):
+        return None
+    percent = False
+    if isinstance(value, str):
+        text = value.strip().lower().replace(",", "")
+        if text in ("", "null", "none", "n/a", "na", "not found"):
+            return None
+        percent = text.endswith("%")
+        negative = text.startswith("(") and text.endswith(")")
+        text = text.strip("()%x ")
+        try:
+            number = float(text)
+        except ValueError:
+            return None
+        if negative:
+            number = -number
+    else:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+    if key == "net_profit_margin" and (percent or abs(number) > 1.5):
+        number = number / 100.0
+    return number
+
+
+def _select_chunks_for_extraction(chunks: list[str]) -> list[str]:
+    """Keep the chunks most likely to contain ratios, in document order."""
+    limit = API_BATCH_SIZE * API_MAX_BATCHES
+    if len(chunks) <= limit:
+        return chunks
+    scored = []
+    for idx, text in enumerate(chunks):
+        lower = text.lower()
+        score = sum(lower.count(hint) for hint in _RATIO_HINTS)
+        scored.append((score, idx))
+    keep = sorted(idx for _, idx in sorted(scored, key=lambda x: (-x[0], x[1]))[:limit])
+    return [chunks[i] for i in keep]
+
+
+def _parse_json_object(text: str) -> Optional[dict]:
+    start = text.find("{")
+    end = text.rfind("}") + 1
+    if start < 0 or end <= start:
+        return None
+    try:
+        data = json.loads(text[start:end])
+        return data if isinstance(data, dict) else None
+    except json.JSONDecodeError:
+        return None
+
+
+def _api_extract_batch(batch_index: int, combined_text: str) -> tuple[int, Optional[dict], int, Optional[str]]:
+    from backend.app.services import llm_client
+
+    try:
+        text, tokens = llm_client.chat(
+            "llama",
+            [
+                {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
+                {"role": "user", "content": EXTRACTION_USER_TEMPLATE.format(
+                    excerpt=combined_text[:API_EXCERPT_CHARS])},
+            ],
+            temperature=0.0,
+            max_tokens=256,
+            json_mode=True,
+        )
+        partial = _parse_json_object(text)
+        if partial is None:
+            logger.warning(f"Could not parse JSON from batch {batch_index}: {text[:200]!r}")
+        return batch_index, partial, tokens, None
+    except Exception as e:
+        logger.warning(f"Extraction call failed for batch {batch_index}: {e}")
+        return batch_index, None, 0, str(e)
+
+
+def _api_extract_ratios(chunks: list[str]) -> dict[str, Any]:
+    """
+    Map-reduce ratio extraction with hosted Llama 3.1 8B Instruct
+    (meta-llama/llama-3.1-8b-instruct on OpenRouter by default).
+
+    MAP: batches of 5 chunks, a few calls in parallel.
+    REDUCE: first non-null value per ratio, in document order.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from backend.app.services import llm_client
+
+    selected = _select_chunks_for_extraction(chunks)
+    batches = [
+        "\n\n".join(selected[i:i + API_BATCH_SIZE])
+        for i in range(0, len(selected), API_BATCH_SIZE)
+    ]
+    if not batches:
+        return {**{k: None for k in RATIO_KEYS}, "ratios_found_count": 0,
+                "raw_extraction": {"mock": False, "model": llm_client.model_for("llama"),
+                                   "batches_processed": 0}}
+
+    logger.info(
+        f"Extracting ratios with {llm_client.model_for('llama')} over "
+        f"{len(batches)} batches ({len(selected)}/{len(chunks)} chunks)"
+    )
+    with ThreadPoolExecutor(max_workers=API_PARALLEL_CALLS) as pool:
+        results = list(pool.map(lambda args: _api_extract_batch(*args), enumerate(batches)))
+    results.sort(key=lambda r: r[0])
+
+    errors = [r[3] for r in results if r[3]]
+    if len(errors) == len(results):
+        raise RuntimeError(f"All extraction calls failed: {errors[0]}")
+
+    partials = [r[1] for r in results if r[1] is not None]
+    tokens_used = sum(r[2] for r in results)
+
+    merged: dict[str, Optional[float]] = {k: None for k in RATIO_KEYS}
+    for partial in partials:
+        for key in RATIO_KEYS:
+            if merged[key] is None:
+                merged[key] = _to_float(partial.get(key), key)
+
+    return {
+        **merged,
+        "ratios_found_count": sum(1 for v in merged.values() if v is not None),
+        "raw_extraction": {
+            "mock": False,
+            "backend": "api",
+            "model": llm_client.model_for("llama"),
+            "partial_results": partials,
+            "batches_processed": len(results),
+            "batches_failed": len(errors),
+            "tokens_used": tokens_used,
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
 # Main agent function
 # ---------------------------------------------------------------------------
 def agent_2_extractor(state: dict[str, Any]) -> dict[str, Any]:
@@ -199,8 +376,17 @@ def agent_2_extractor(state: dict[str, Any]) -> dict[str, Any]:
         logger.info(f"[Job {job_id}] Agent 2: Starting financial ratio extraction...")
         logger.info(f"[Job {job_id}] Processing {len(chunks)} chunks")
 
-        # --- Choose real or mock extraction ---
-        if settings.USE_REAL_LLAMA:
+        # --- Choose hosted API, local LLaMA, or mock extraction ---
+        from backend.app.services import llm_client
+        backend = llm_client.llama_backend()
+        if backend == "api":
+            try:
+                result = _api_extract_ratios(chunks)
+            except Exception as e:
+                logger.error(f"[Job {job_id}] Hosted extraction failed: {e}. Falling back to mock.")
+                result = _mock_extract_ratios(chunks)
+                result["raw_extraction"] = {**result["raw_extraction"], "fallback_reason": str(e)[:300]}
+        elif backend == "local":
             result = _real_extract_ratios(chunks)
         else:
             result = _mock_extract_ratios(chunks)

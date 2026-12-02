@@ -7,7 +7,7 @@ Problem: A short user question like "What is the DSCR threshold?" has a very
 different embedding from the document chunk that contains the answer:
 "The Debt Service Coverage Ratio shall not fall below 1.20x per Section 7.1."
 
-Solution: Ask GPT-3.5-turbo to generate a FAKE hypothetical answer that
+Solution: Ask a fast hosted model (gpt-4o-mini) to generate a FAKE hypothetical answer that
 sounds like financial document language. Embed THAT hypothetical answer
 (not the original question) and use it as the dense search query.
 
@@ -15,8 +15,8 @@ The hypothetical answer doesn't need to be factually correct — it just needs
 to sound like the kind of text that would appear in a financial document,
 so its embedding lands close to the real answer chunk in vector space.
 
-Cost: ~$0.001 per query using GPT-3.5-turbo.
-Locally: GPT-3.5 call is mocked if OPENAI_API_KEY is empty.
+Cost: a fraction of a cent per query with gpt-4o-mini.
+Locally: the LLM call is mocked if OPENAI_API_KEY is empty.
          Dense embedding is mocked (same as Agent 1).
 """
 
@@ -25,13 +25,15 @@ import logging
 import numpy as np
 
 from backend.app.config import get_settings
+from backend.app.services import llm_client
+from backend.app.services.embeddings import embed_text
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
 
 # ---------------------------------------------------------------------------
-# Generate hypothetical answer using GPT-3.5-turbo
+# Generate hypothetical answer with a fast hosted model
 # ---------------------------------------------------------------------------
 HYDE_SYSTEM_PROMPT = (
     "You are a financial document assistant. Given a user question about a "
@@ -43,47 +45,44 @@ HYDE_SYSTEM_PROMPT = (
 )
 
 
+def _mock_hypothetical(question: str) -> str:
+    return (
+        f"Based on the financial statements and covenant requirements, "
+        f"the analysis indicates that {question} The relevant metrics "
+        f"and financial ratios are disclosed in the accompanying notes "
+        f"to the consolidated financial statements for the fiscal year."
+    )
+
+
 def _generate_hypothetical_answer(question: str) -> str:
     """
-    Call GPT-3.5-turbo to generate a hypothetical document-style answer.
+    Ask a fast hosted model (gpt-4o-mini by default) for a short
+    document-style hypothetical answer.
 
-    If OPENAI_API_KEY is empty (local dev), returns a mock hypothetical answer.
+    If no API key is set (local dev), returns a mock hypothetical answer.
     """
-    if not settings.OPENAI_API_KEY:
-        # Mock mode — return a simple hypothetical that includes the question terms
-        logger.info("HyDE: OPENAI_API_KEY not set, using mock hypothetical answer")
-        return (
-            f"Based on the financial statements and covenant requirements, "
-            f"the analysis indicates that {question} The relevant metrics "
-            f"and financial ratios are disclosed in the accompanying notes "
-            f"to the consolidated financial statements for the fiscal year."
-        )
+    if not llm_client.has_llm_key():
+        logger.info("HyDE: no LLM API key set, using mock hypothetical answer")
+        return _mock_hypothetical(question)
 
     try:
-        from openai import OpenAI
-
-        client = OpenAI(api_key=settings.OPENAI_API_KEY)
-        response = client.chat.completions.create(
-            model="gpt-3.5-turbo",
-            messages=[
+        hypothetical, _ = llm_client.chat(
+            "fast",
+            [
                 {"role": "system", "content": HYDE_SYSTEM_PROMPT},
                 {"role": "user", "content": question},
             ],
             temperature=0.7,
             max_tokens=150,
         )
-        hypothetical = response.choices[0].message.content.strip()
+        if not hypothetical:
+            return _mock_hypothetical(question)
         logger.info(f"HyDE: Generated hypothetical answer ({len(hypothetical)} chars)")
         return hypothetical
 
     except Exception as e:
-        logger.error(f"HyDE: GPT-3.5 call failed: {e}. Using mock fallback.")
-        return (
-            f"Based on the financial statements and covenant requirements, "
-            f"the analysis indicates that {question} The relevant metrics "
-            f"and financial ratios are disclosed in the accompanying notes "
-            f"to the consolidated financial statements for the fiscal year."
-        )
+        logger.error(f"HyDE: LLM call failed: {e}. Using mock fallback.")
+        return _mock_hypothetical(question)
 
 
 # ---------------------------------------------------------------------------
@@ -93,26 +92,10 @@ def _embed_hypothetical(text: str) -> list[float]:
     """
     Generate a 768-dim dense embedding for the hypothetical answer.
 
-    Uses the EXACT same embedding logic as Agent 1's _generate_dense_embedding
-    so that the query vector lives in the same vector space as the indexed chunks.
-
-    Locally: deterministic pseudo-random vector based on text length.
-    EC2: real BAAI/bge-base-financial-matryoshka model.
+    Uses the SAME shared embedding function as Agent 1 so the query vector
+    lives in the same vector space as the indexed chunks.
     """
-    if settings.USE_REAL_LLAMA:
-        try:
-            from sentence_transformers import SentenceTransformer
-            model = SentenceTransformer("BAAI/bge-base-financial-matryoshka")
-            embedding = model.encode(text, normalize_embeddings=True)
-            return embedding.tolist()
-        except Exception as e:
-            logger.error(f"HyDE: Real embedding failed: {e}. Falling back to mock.")
-
-    # Mock embedding — MUST match Agent 1's mock logic exactly
-    rng = np.random.RandomState(seed=len(text) % 10000)
-    vec = rng.randn(768).astype(np.float32)
-    vec = vec / np.linalg.norm(vec)
-    return vec.tolist()
+    return embed_text(text)
 
 
 # ---------------------------------------------------------------------------

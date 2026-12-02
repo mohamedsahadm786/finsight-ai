@@ -6,7 +6,7 @@ sentence-aware chunks with SpacyTextSplitter, generates dense + sparse
 vectors, stores in Qdrant, and creates document_chunks rows in PostgreSQL.
 
 Dense embeddings: Mocked locally (returns random 768-dim vectors).
-                  Real BAAI/bge-base-financial model loads only on EC2.
+                  Real financial BGE embedding model (EMBEDDING_MODEL) loads on the server.
 Sparse vectors:   fastembed BM25 — lightweight, runs locally for real.
 """
 
@@ -26,6 +26,7 @@ from backend.app.models.processing_job import ProcessingJob
 from backend.app.models.document import Document
 from backend.app.models.document_chunk import DocumentChunk
 from backend.app.services.storage_service import download_file
+from backend.app.services.embeddings import embed_text, embed_texts
 from backend.app.services.qdrant_service import get_qdrant_client, ensure_tenant_collection
 
 logger = logging.getLogger(__name__)
@@ -76,30 +77,11 @@ def _generate_dense_embedding(text: str) -> list[float]:
     """
     Generate a 768-dimensional dense embedding for a text chunk.
 
-    Locally (USE_REAL_LLAMA=false): returns a deterministic pseudo-random
-    vector based on the text length. This is enough for Qdrant to store
-    and retrieve — the vectors won't be semantically meaningful but the
-    pipeline works end-to-end.
-
-    On EC2 (USE_REAL_LLAMA=true): loads BAAI/bge-base-financial via
-    sentence-transformers and generates real semantic embeddings.
+    Locally (USE_REAL_LLAMA=false): deterministic pseudo-random vector.
+    On the server (USE_REAL_LLAMA=true): the financial BGE model set by
+    EMBEDDING_MODEL, loaded once per process (see services/embeddings.py).
     """
-    if settings.USE_REAL_LLAMA:
-        # Real embedding — only runs on EC2 with enough RAM
-        try:
-            from sentence_transformers import SentenceTransformer
-            model = SentenceTransformer("BAAI/bge-base-financial-matryoshka")
-            embedding = model.encode(text, normalize_embeddings=True)
-            return embedding.tolist()
-        except Exception as e:
-            logger.error(f"Real dense embedding failed: {e}. Falling back to mock.")
-
-    # Mock embedding — deterministic based on text length so same text = same vector
-    rng = np.random.RandomState(seed=len(text) % 10000)
-    vec = rng.randn(768).astype(np.float32)
-    # Normalize to unit length (cosine similarity expects this)
-    vec = vec / np.linalg.norm(vec)
-    return vec.tolist()
+    return embed_text(text)
 
 
 def _generate_sparse_embedding(text: str) -> dict[str, Any]:
@@ -309,12 +291,14 @@ def agent_1_parser(state: dict[str, Any]) -> dict[str, Any]:
         chunk_id_list = []
         qdrant_points = []
 
+        # Dense embeddings for all chunks in one batch (mocked locally)
+        dense_vectors = embed_texts([c["text"] for c in chunk_data])
+
         for idx, chunk_info in enumerate(chunk_data):
             chunk_id = str(uuid.uuid4())
             chunk_text = chunk_info["text"]
 
-            # Generate dense embedding (mocked locally)
-            dense_vector = _generate_dense_embedding(chunk_text)
+            dense_vector = dense_vectors[idx]
 
             # Generate sparse BM25 embedding (real, runs locally)
             sparse_data = _generate_sparse_embedding(chunk_text)

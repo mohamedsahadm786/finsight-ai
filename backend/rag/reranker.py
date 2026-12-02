@@ -48,8 +48,9 @@ def _get_cross_encoder():
         try:
             from sentence_transformers import CrossEncoder
             _cross_encoder = CrossEncoder(
-                "cross-encoder/ms-marco-MiniLM-L-6-v2",
+                settings.RERANKER_MODEL,
                 max_length=512,
+                device="cpu",
             )
             logger.info("Cross-encoder model loaded successfully")
         except Exception as e:

@@ -37,6 +37,8 @@ def compute_faithfulness(
 
     Returns None if RAGAS evaluation cannot run (e.g., no OpenAI key).
     """
+    if not settings.RAGAS_ENABLED:
+        return None
     if not settings.OPENAI_API_KEY:
         logger.info("RAGAS: Skipping evaluation — OPENAI_API_KEY not set")
         return None
@@ -45,6 +47,22 @@ def compute_faithfulness(
         from ragas import evaluate
         from ragas.metrics import faithfulness
         from datasets import Dataset
+        from langchain_openai import ChatOpenAI
+
+        from backend.app.services import llm_client
+
+        # Judge model: gpt-4o-mini (works with an OpenAI or OpenRouter key)
+        judge_kwargs = {
+            "model": llm_client.model_for("fast"),
+            "api_key": settings.OPENAI_API_KEY.strip(),
+            "temperature": 0,
+            "timeout": settings.LLM_TIMEOUT_SECONDS,
+            "max_retries": 1,
+        }
+        base_url = llm_client.get_base_url()
+        if base_url:
+            judge_kwargs["base_url"] = base_url
+        judge_llm = ChatOpenAI(**judge_kwargs)
 
         # RAGAS expects a Dataset with specific column names
         eval_dataset = Dataset.from_dict({
@@ -56,11 +74,16 @@ def compute_faithfulness(
         result = evaluate(
             dataset=eval_dataset,
             metrics=[faithfulness],
+            llm=judge_llm,
+            raise_exceptions=False,
+            is_async=False,
         )
 
         score = result.get("faithfulness", None)
         if score is not None:
             score = float(score)
+            if score != score:  # NaN when the judge call failed
+                return None
             logger.info(f"RAGAS faithfulness score: {score:.4f}")
 
         return score

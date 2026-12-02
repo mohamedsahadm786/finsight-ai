@@ -1,6 +1,7 @@
 from qdrant_client import QdrantClient
 from qdrant_client.http.models import (
     Distance,
+    Modifier,
     SparseIndexParams,
     SparseVectorParams,
     VectorParams,
@@ -41,8 +42,10 @@ def ensure_tenant_collection(tenant_id: str) -> None:
             ),
         },
         sparse_vectors_config={
+            # BM25: documents store term weights, Qdrant applies IDF at query time
             "sparse": SparseVectorParams(
                 index=SparseIndexParams(),
+                modifier=Modifier.IDF,
             ),
         },
     )

@@ -20,6 +20,7 @@ Then visit:
 
 from contextlib import asynccontextmanager
 import asyncio
+import os
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -55,14 +56,14 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     print(f"Starting FinSight AI in {settings.APP_ENV} mode...")
 
-    # Ensure MinIO bucket exists
+    # Ensure the document bucket exists (MinIO locally, Amazon S3 on AWS)
     try:
-        from backend.app.services.storage_service import ensure_bucket_exists
+        from backend.app.services.storage_service import ensure_bucket_exists, bucket_name, using_aws_s3
         ensure_bucket_exists()
-        print("MinIO bucket verified.")
+        print(f"Storage bucket verified: {bucket_name()} ({'Amazon S3' if using_aws_s3() else 'MinIO'}).")
     except Exception as e:
-        print(f"Warning: MinIO bucket check failed: {e}")
-        print("MinIO may not be running. Document upload will fail.")
+        print(f"Warning: storage bucket check failed: {e}")
+        print("Document upload will fail until storage is reachable.")
 
     print("FinSight AI is ready!")
     print(f"  Swagger UI: http://localhost:8000/docs")
@@ -102,6 +103,9 @@ app = FastAPI(
     ),
     version="1.0.0",
     lifespan=lifespan,
+    # Behind nginx the API lives under /api (prefix stripped by nginx);
+    # root_path makes /api/docs load /api/openapi.json correctly.
+    root_path=os.getenv("API_ROOT_PATH", ""),
     docs_url="/docs",      # Swagger UI
     redoc_url="/redoc",    # ReDoc
 )

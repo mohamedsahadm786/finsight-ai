@@ -9,8 +9,9 @@ a grounded answer.
 Locally (USE_REAL_LLAMA=false): Returns a mock answer that references
 the actual chunk content (so we can verify the pipeline works end-to-end).
 
-On EC2 (USE_REAL_LLAMA=true): Sends the question + chunks to the
-fine-tuned LLaMA model for real generation.
+Server (USE_REAL_LLAMA=true): sends the question + chunks to hosted
+Llama 3.1 8B Instruct (LLAMA_BACKEND=api, the default) or to the local
+fine-tuned LLaMA + QLoRA adapter (LLAMA_BACKEND=local, needs a GPU).
 
 The generated answer must ONLY use information from the provided chunks.
 This is enforced by the prompt — the model is told not to use outside knowledge.
@@ -163,6 +164,59 @@ def _real_generate_answer(
 
 
 # ---------------------------------------------------------------------------
+# Hosted Llama 3.1 8B generation (LLAMA_BACKEND=api)
+# ---------------------------------------------------------------------------
+def _build_context(chunks: list[dict[str, Any]]) -> str:
+    parts = []
+    for i, chunk in enumerate(chunks, 1):
+        page = chunk.get("page_number", "?")
+        text = chunk.get("text", "")
+        parts.append(f"[Excerpt {i}, Page {page}]:\n{text}")
+    return "\n\n".join(parts)
+
+
+def _api_generate_answer(
+    question: str,
+    chunks: list[dict[str, Any]],
+) -> tuple[str, int]:
+    """
+    Generate a grounded answer with hosted Llama 3.1 8B Instruct
+    (OpenRouter). Returns (answer_text, tokens_used).
+    """
+    from backend.app.services import llm_client
+
+    if not chunks:
+        return _mock_generate_answer(question, chunks)
+
+    prompt = GENERATION_CONTEXT_TEMPLATE.format(
+        context=_build_context(chunks), question=question
+    )
+    try:
+        answer, tokens = llm_client.chat(
+            "llama",
+            [
+                {"role": "system", "content": GENERATION_SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=0.2,
+            max_tokens=500,
+        )
+        if not answer:
+            raise RuntimeError("empty answer")
+        logger.info(f"Hosted LLaMA answer: {len(answer)} chars, {tokens} tokens")
+        return answer, tokens
+    except Exception as e:
+        logger.error(f"Hosted LLaMA generation failed: {e}")
+        top = chunks[0]
+        return (
+            "I couldn't reach the language model just now, so here is the most "
+            f"relevant passage I found (page {top.get('page_number', '?')}): "
+            f"\"{top.get('text', '')[:400]}...\"",
+            0,
+        )
+
+
+# ---------------------------------------------------------------------------
 # Public function — called by the RAG service
 # ---------------------------------------------------------------------------
 def generate_answer(
@@ -181,7 +235,11 @@ def generate_answer(
     """
     logger.info(f"Generating answer from {len(chunks)} chunks...")
 
-    if settings.USE_REAL_LLAMA:
+    from backend.app.services import llm_client
+
+    backend = llm_client.llama_backend()
+    if backend == "api":
+        return _api_generate_answer(question, chunks)
+    if backend == "local":
         return _real_generate_answer(question, chunks)
-    else:
-        return _mock_generate_answer(question, chunks)
+    return _mock_generate_answer(question, chunks)

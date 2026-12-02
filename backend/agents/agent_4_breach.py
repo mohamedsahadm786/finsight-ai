@@ -19,6 +19,9 @@ from backend.app.models.processing_job import ProcessingJob
 from backend.app.models.breach_result import BreachResult
 
 logger = logging.getLogger(__name__)
+
+# (tokenizer, model) per model path, loaded on first use
+_FINBERT_CACHE: dict = {}
 settings = get_settings()
 
 
@@ -58,9 +61,13 @@ def _real_breach_detection(chunks: list[str]) -> dict[str, Any]:
 
         logger.info("Loading fine-tuned FinBERT breach detection model...")
         model_path = "models/finbert-breach"
-        tokenizer = AutoTokenizer.from_pretrained(model_path)
-        model = AutoModelForSequenceClassification.from_pretrained(model_path)
-        model.eval()
+        # Load once per worker process and reuse for later documents
+        if model_path not in _FINBERT_CACHE:
+            tok = AutoTokenizer.from_pretrained(model_path)
+            mdl = AutoModelForSequenceClassification.from_pretrained(model_path)
+            mdl.eval()
+            _FINBERT_CACHE[model_path] = (tok, mdl)
+        tokenizer, model = _FINBERT_CACHE[model_path]
 
         # Label map: 0 = no-breach, 1 = breach
         breach_details = []
