@@ -1,10 +1,11 @@
-# Virtual environment
+# Virtual environments
 venv/
+.venv/
 
-# Node modules (frontend builds separately)
-frontend/node_modules/
+# Frontend is built separately and served by nginx
+frontend/
 
-# Git
+# Git / CI
 .git/
 .github/
 
@@ -17,15 +18,21 @@ __pycache__/
 *.pyc
 *.pyo
 
-# Environment files (injected via docker-compose environment)
+# Secrets and local env files (injected at runtime via env_file)
 .env
+.env.*
+*.pem
 
-# Data files (too large for Docker image)
-data/raw/
+# Model artifacts are mounted at runtime (./models -> /app/models)
+models/
 
-# Jupyter notebooks
+# Data, notebooks, docs, infra
+data/
 notebooks/
 colab_notebooks/
+k8s/
+deploy/
+docker/
 
 # Test files
 backend/tests/
