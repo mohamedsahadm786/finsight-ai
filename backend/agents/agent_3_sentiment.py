@@ -76,7 +76,12 @@ def _real_sentiment_analysis(chunks: list[str]) -> dict[str, Any]:
             _FINBERT_CACHE[model_path] = (tok, mdl)
         tokenizer, model = _FINBERT_CACHE[model_path]
 
-        label_map = {0: "positive", 1: "negative", 2: "neutral"}
+        # Class order used in training (colab_notebooks/finbert_sentiment_finetune.ipynb):
+        # Financial PhraseBank labels 0=negative, 1=neutral, 2=positive.
+        # (The saved config.json still carries ProsusAI's id2label, which is a
+        # different order, so it must not be used here.)
+        label_map = {0: "negative", 1: "neutral", 2: "positive"}
+        negative_index = 0
         positive_count = 0
         neutral_count = 0
         negative_count = 0
@@ -108,7 +113,7 @@ def _real_sentiment_analysis(chunks: list[str]) -> dict[str, Any]:
                 neutral_count += 1
 
             # Track negative scores for flagging
-            negative_prob = probs[0][1].item()  # index 1 = negative
+            negative_prob = probs[0][negative_index].item()
             all_scores.append({
                 "text": chunk_text[:200],  # Truncate for storage
                 "score": -negative_prob,  # Negative = worse
