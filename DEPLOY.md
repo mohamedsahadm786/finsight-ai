@@ -69,8 +69,15 @@ path is still in the code for a GPU machine.
 | Rebuild only the website | `sudo bash /opt/finsight-ai/deploy/server_deploy.sh --frontend-only` |
 
 **Save credits:** stop the instance from the EC2 console when you're not
-demoing (Instance state → Stop). Everything comes back on Start, with the same
-IP. While stopped you still pay for the disk and the Elastic IP (about $6/month).
+demoing (Instance state → Stop). Everything comes back on Start. While stopped
+you still pay for the disk (about $2.50/month).
+
+**No fixed IP:** the Elastic IP was released to save credits, so the server gets
+a **new public address on every Start**. After Start, copy it from EC2 →
+Instances → select `finsight-server` → **Public IPv4 address**, and open
+`http://<that address>/`. A boot-time service (`deploy/refresh_public_ip.sh`,
+installed once with `sudo bash /opt/finsight-ai/deploy/refresh_public_ip.sh --install`)
+saves the new address in `.env` (email links, Grafana) and restarts what uses it.
 
 **Delete everything:** in CloudShell:
 
